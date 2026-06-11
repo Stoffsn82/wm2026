@@ -358,7 +358,7 @@ footer{text-align:center;padding:20px;font-size:.68rem;color:var(--mut2);border-
 </main>
 
 <footer>
-  Ergebnisse, Spielplan &amp; News: ESPN · Quoten: DraftKings via ESPN (Dezimalquoten, implizite Wahrscheinlichkeiten normalisiert) · Flaggen: flagcdn.com<br>
+  Ergebnisse &amp; Spielplan: ESPN · News: kicker.de (deutsch, Fallback ESPN) · Quoten: DraftKings via ESPN (Dezimalquoten, implizite Wahrscheinlichkeiten normalisiert) · Flaggen: flagcdn.com<br>
   Tipps werden lokal in deinem Browser gespeichert (localStorage). Nutze Export/Import, um sie auf ein anderes Gerät zu übertragen. Alle Zeiten in MESZ (Wien).
 </footer>
 
@@ -484,6 +484,8 @@ const KO_WINDOWS = {r32:'28.06.–03.07.',r16:'04.–07.07.',qf:'09.–11.07.',s
 const API_BASE = 'https://site.api.espn.com/apis/site/v2/sports/soccer/FIFA.WORLD';
 const TOURN_RANGE = '20260611-20260719';
 const CDN = 'https://flagcdn.com';
+const KICKER_FEED = 'https://newsfeed.kicker.de/news/wm';
+const NEWS_SOURCES = [KICKER_FEED, 'https://corsproxy.io/?url='+encodeURIComponent(KICKER_FEED)];
 // ═══ STATE & HELFER ═════════════════════════════════════════════════════════
 function lsGet(k,fb){ try{ return JSON.parse(localStorage.getItem(k)||'null') ?? fb; }catch(e){ return fb; } }
 function lsSet(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
@@ -562,12 +564,20 @@ async function refreshAll(manual){
     }
   }catch(e){ console.warn('Scoreboard:',e); }
   try{
-    const r = await fetch(API_BASE+'/news?limit=30');
-    if(r.ok){
-      const data = await r.json();
-      parseNews(data);
-      lsSet('wm26_cache',LIVE);
+    let arts=null;
+    for(const u of NEWS_SOURCES){
+      try{
+        const r=await fetch(u);
+        if(r.ok){ arts=parseKickerRSS(await r.text()); if(arts&&arts.length) break; }
+        arts=null;
+      }catch(err){ arts=null; }
     }
+    if(arts&&arts.length){ LIVE.news=arts; }
+    else{
+      const r=await fetch(API_BASE+'/news?limit=30');
+      if(r.ok) parseNews(await r.json());
+    }
+    lsSet('wm26_cache',LIVE);
   }catch(e){ console.warn('News:',e); }
   btn.classList.remove('spin');
   fetchBusy=false;
@@ -627,10 +637,31 @@ function parseScoreboard(data){
   if(ko.length) LIVE.ko = ko.sort((a,b)=>new Date(a.date)-new Date(b.date));
 }
 
+// Deutscher News-Feed: kicker.de WM-RSS
+const KICKER2DE = {'Bosnien-Herzegowina':'Bosnien-Herzeg.','Curacao':'Curaçao'};
+function parseKickerRSS(xmlText){
+  let doc;
+  try{ doc=new DOMParser().parseFromString(xmlText,'text/xml'); }catch(e){ return null; }
+  if(!doc||doc.querySelector('parsererror')) return null;
+  const items=[...doc.querySelectorAll('item')];
+  if(!items.length) return null;
+  return items.map(it=>{
+    const get=t=>{ const el=it.getElementsByTagName(t)[0]; return el?el.textContent.trim():''; };
+    const cats=[...it.getElementsByTagName('category')].map(c=>c.textContent.trim());
+    const teams=new Set(cats.map(c=>KICKER2DE[c]||c).filter(c=>TEAM_GROUP[c]));
+    const txt=get('title')+' '+get('description');
+    Object.keys(TEAM_GROUP).forEach(n=>{ if(txt.includes(n)) teams.add(n); });
+    const pd=new Date(get('pubDate'));
+    return {h:get('title'), d:get('description'),
+      t:isNaN(pd)?new Date().toISOString():pd.toISOString(),
+      img:'', by:'', src:'kicker', url:get('link'), teams:[...teams]};
+  });
+}
+// Fallback: ESPN-News (englisch)
 function parseNews(data){
   LIVE.news = (data.articles||[]).map(a=>({
     h:a.headline, d:a.description, t:a.published||a.lastModified,
-    img:(a.images||[])[0]?.url||'', by:a.byline||'',
+    img:(a.images||[])[0]?.url||'', by:a.byline||'', src:'ESPN (englisch)',
     url:a.links?.web?.href||'',
     teams:(a.categories||[]).filter(c=>c.type==='team').map(c=>EN2DE[c.description]).filter(Boolean)
   }));
@@ -1054,7 +1085,6 @@ function koCard(node,mode){
   const fb2=d?(d.t2?slotDesc(d.t2):'Sieger Spiel '+d.f[1]):(node.fb2||'offen');
   const rows=[['t1',node.t1,fb1],['t2',node.t2,fb2]].map(([side,name,fallback],idx)=>{
     const tbd=!name;
-    const sc = ev&&ev.state!=='pre'&&ev.hs!=null ? (idx===0? (ev.home===name?ev.hs:ev.as) : (ev.home===name?ev.hs:ev.as)) : null;
     // Score je Zeile korrekt zuordnen
     let scShow='';
     if(ev&&ev.state!=='pre'&&ev.hs!=null&&name){
@@ -1219,7 +1249,7 @@ function renderNews(){
     +(n.teams.length?' · '+n.teams.slice(0,3).map(esc).join(', '):'')+'</div>'
     +'<div class="news-h">'+esc(n.h)+'</div>'
     +'<div class="news-d">'+esc(n.d||'')+'</div>'
-    +'<div class="news-meta">'+esc(relTime(n.t))+(n.by?' · '+esc(n.by):'')+' · ESPN</div>'
+    +'<div class="news-meta">'+esc(relTime(n.t))+(n.by?' · '+esc(n.by):'')+' · '+esc(n.src||'kicker')+'</div>'
     +'</div></a>'
   ).join('');
 }
