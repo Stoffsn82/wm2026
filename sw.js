@@ -1,4 +1,4 @@
-const CACHE = 'wm2026-v1';
+const CACHE = 'wm2026-v3';
 const ASSETS = [
   './WM2026.html',
   './manifest.json',
@@ -6,15 +6,13 @@ const ASSETS = [
   './icon-512.png'
 ];
 
-// Install: cache app shell
+// Install: App-Shell cachen
 self.addEventListener('install', e => {
-  e.waitUntil(
-    caches.open(CACHE).then(c => c.addAll(ASSETS))
-  );
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)));
   self.skipWaiting();
 });
 
-// Activate: clean old caches
+// Activate: alte Caches löschen
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys().then(keys =>
@@ -24,28 +22,40 @@ self.addEventListener('activate', e => {
   self.clients.claim();
 });
 
-// Fetch: network-first for ESPN API, cache-first for app shell
 self.addEventListener('fetch', e => {
   const url = e.request.url;
 
-  // ESPN API → immer Network (Live-Daten), kein Cache
+  // ESPN API → immer Netzwerk (Live-Daten), kein Cache
   if (url.includes('espn.com')) {
     e.respondWith(
       fetch(e.request).catch(() =>
-        new Response(JSON.stringify({events:[]}), {
-          headers: {'Content-Type': 'application/json'}
+        new Response(JSON.stringify({ events: [], articles: [] }), {
+          headers: { 'Content-Type': 'application/json' }
         })
       )
     );
     return;
   }
 
-  // App shell → Cache first, dann Network
+  // HTML / Navigation → Netzwerk zuerst (damit Updates ankommen), Cache als Fallback
+  if (e.request.mode === 'navigate' || url.endsWith('.html')) {
+    e.respondWith(
+      fetch(e.request)
+        .then(resp => {
+          const clone = resp.clone();
+          caches.open(CACHE).then(c => c.put(e.request, clone));
+          return resp;
+        })
+        .catch(() => caches.match(e.request))
+    );
+    return;
+  }
+
+  // Übrige Assets → Cache zuerst, dann Netzwerk
   e.respondWith(
     caches.match(e.request).then(cached => {
       if (cached) return cached;
       return fetch(e.request).then(resp => {
-        // Neue Assets dynamisch cachen
         if (resp.ok && e.request.method === 'GET') {
           const clone = resp.clone();
           caches.open(CACHE).then(c => c.put(e.request, clone));
